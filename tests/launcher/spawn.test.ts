@@ -1,70 +1,196 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {existsSync} from 'node:fs';
-async function api(){const u=new URL('../../src/spawn.ts',import.meta.url);assert.ok(existsSync(u),'spawn not implemented');return import(u.href);}
-const home='/h';
-const idleShell=JSON.stringify({result:{process_info:{shell_pid:10,foreground_process_group_id:10,foreground_processes:[{name:'fish',pid:10}]}}});
-const busyShell=JSON.stringify({result:{process_info:{shell_pid:10,foreground_process_group_id:20,foreground_processes:[{name:'node',pid:20}]}}});
-const pane=(agent?:string,status?:string)=>JSON.stringify({result:{pane:{pane_id:'w1:p2',...(agent?{agent}:{}),...(status?{agent_status:status}:{})}}});
-type Reply={code?:number;stdout?:string;stderr?:string};
-// panes: successive `pane get` replies (the last one repeats).
-function stub(o:{info?:string;panes?:string[];codes?:Record<string,number>}={}){
- const calls:string[][]=[],panes=o.panes??[pane('pi','idle')];let n=0;
- return{calls,herdr:async(a:string[]):Promise<{code:number;stdout:string;stderr:string}>=>{calls.push(a);const key=a[0]+' '+a[1];
-  const r:Reply=key==='pane process-info'?{stdout:o.info??idleShell}:key==='pane get'?{stdout:panes[Math.min(n++,panes.length-1)]}:{};
-  return{code:o.codes?.[key]??r.code??0,stdout:r.stdout??'',stderr:r.stderr??''};}};
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {delimiter,join} from 'node:path';
+import {execFile} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+
+async function api(){assert.ok(existsSync(new URL('../../src/spawn.ts',import.meta.url)),'spawn not implemented');return import('../../src/spawn.ts');}
+
+const HOME='/h',CWD='/w/proj',OK='fqn=sovereign.alps.x.y\nmac=alps\nplace=host\n';
+const MUU={PI_PROFILE_ACTIVE:'developer',PI_CODING_AGENT_DIR:HOME+'/.pi/agent-muu'};
+type Res={code:number;stdout:string;stderr:string};
+type Tool=(args:string[])=>Promise<Res>;
+type Opts={pane?:string;name?:string;mac?:string;args:string[];env:NodeJS.ProcessEnv;home:string;cwd:string;tool:Tool};
+
+// tool の偽物。呼ばれた引数を記録し、与えた応答を返す。
+function stub(reply:Partial<Res>={}){
+ const calls:string[][]=[];
+ const tool:Tool=async a=>{calls.push(a);return{code:reply.code??0,stdout:reply.stdout??OK,stderr:reply.stderr??''};};
+ return{calls,tool};
 }
-function clock(){let now=0;const sleeps:number[]=[];return{sleeps,now:()=>now,sleep:async(ms:number)=>{sleeps.push(ms);now+=ms;}};}
-async function capture(fn:()=>Promise<number>){let out='',err='';const o=process.stdout.write,e=process.stderr.write;(process.stdout as any).write=(s:any)=>{out+=s;return true};(process.stderr as any).write=(s:any)=>{err+=s;return true};
- try{const code=await fn();return{code,out,err};}finally{process.stdout.write=o;process.stderr.write=e;}}
-const runs=(calls:string[][])=>calls.filter(c=>c[0]==='pane'&&c[1]==='run');
-test('spawns with parent profile and muu account after checking the pane is an idle shell',async()=>{
- const a=await api(),s=stub(),c=clock(),r=await capture(()=>a.runSpawn({pane:'w1:p2',args:[],env:{PI_PROFILE_ACTIVE:'developer',PI_CODING_AGENT_DIR:home+'/.pi/agent-muu'},home,herdr:s.herdr,...c}));
- assert.equal(r.code,0);assert.deepEqual(s.calls[0],['pane','process-info','--pane','w1:p2']);
- assert.deepEqual(s.calls[1],['pane','run','w1:p2','env PI_PROFILE_ID=developer pi-account muu']);
- assert.deepEqual(s.calls[2],['pane','get','w1:p2']);assert.ok(!s.calls.some(x=>x[0]==='agent'&&x[1]==='wait'));
- assert.deepEqual(JSON.parse(r.out.trim()),{pane:'w1:p2',profile:'developer',account:'muu'});
+function opts(tool:Tool,env:NodeJS.ProcessEnv,extra:Partial<Opts>={}):Opts{return{args:[],home:HOME,cwd:CWD,tool,env,...extra};}
+// kec-orb-tool spawn に渡る期待の引数列。
+function expectedArgs(profile:string,account:string,name?:string,mac?:string){
+ return['spawn','--agent','pi','--in','host','--profile',profile,'--account',account,'--cwd',CWD,...(name?['--name',name]:[]),...(mac?['--mac',mac]:[])];
+}
+async function capture(fn:()=>Promise<number>){
+ let out='',err='';
+ const ow=process.stdout.write,ew=process.stderr.write;
+ process.stdout.write=((s:string)=>{out+=s;return true;}) as typeof process.stdout.write;
+ process.stderr.write=((s:string)=>{err+=s;return true;}) as typeof process.stderr.write;
+ try{const code=await fn();return{code,out,err};}finally{process.stdout.write=ow;process.stderr.write=ew;}
+}
+
+test('正常: kec-orb-tool spawn を 1 回だけ仕様どおりの引数で呼び、FQN を 1 行出して 0 を返す',async()=>{
+ const a=await api(),s=stub(),r=await capture(()=>a.runSpawn(opts(s.tool,MUU,{name:'x'})));
+ assert.equal(r.code,0);
+ assert.equal(s.calls.length,1);
+ assert.deepEqual(s.calls[0],expectedArgs('developer','muu','x'));
+ assert.equal(r.out,'sovereign.alps.x.y\n');
+ assert.equal(r.err,'');
 });
-test('falls back to standard and kuno with a notice',async()=>{
- const a=await api(),s=stub(),r=await capture(()=>a.runSpawn({pane:'w1:p2',args:[],env:{},home,herdr:s.herdr,...clock()}));
- assert.equal(runs(s.calls)[0][3],'env PI_PROFILE_ID=standard pi-account kuno');assert.match(r.err,/PI_PROFILE_ACTIVE がないため標準 Profile で起動しました/);
+
+test('name 未指定なら --name を付けず、mac があれば末尾に --mac を付ける',async()=>{
+ const a=await api(),s=stub(),r1=await capture(()=>a.runSpawn(opts(s.tool,MUU)));
+ assert.equal(r1.code,0);
+ assert.deepEqual(s.calls[0],expectedArgs('developer','muu'));
+ assert.ok(!s.calls[0].includes('--name'));
+ const s2=stub(),r2=await capture(()=>a.runSpawn(opts(s2.tool,MUU,{name:'x',mac:'alps'})));
+ assert.equal(r2.code,0);
+ assert.deepEqual(s2.calls[0],expectedArgs('developer','muu','x','alps'));
+ assert.deepEqual(s2.calls[0].slice(-2),['--mac','alps']);
 });
-test('refuses unknown agent dir and unsafe values',async()=>{
- const a=await api(),s=stub();
- const r=await capture(()=>a.runSpawn({pane:'w1:p2',args:[],env:{PI_CODING_AGENT_DIR:'/tmp/x'},home,herdr:s.herdr,...clock()}));
- assert.equal(r.code,1);assert.equal(s.calls.length,0);
- await assert.rejects(()=>a.runSpawn({pane:'w1:p2',args:['--model','a b'],env:{},home,herdr:s.herdr,...clock()}));assert.equal(s.calls.length,0);
- assert.equal(a.accountFromAgentDir(home+'/.pi/agent-rbx/',home),'rbx');assert.equal(a.accountFromAgentDir(undefined,home),'kuno');
+
+test('PI_PROFILE_ACTIVE が未設定なら standard で呼び、標準 Profile で起動した旨を stderr に出す',async()=>{
+ const a=await api(),s=stub(),r=await capture(()=>a.runSpawn(opts(s.tool,{PI_CODING_AGENT_DIR:HOME+'/.pi/agent-muu'},{name:'x'})));
+ assert.equal(r.code,0);
+ assert.deepEqual(s.calls[0],expectedArgs('standard','muu','x'));
+ assert.ok(r.err.includes('PI_PROFILE_ACTIVE がないため標準 Profile で起動しました'),r.err);
+ assert.equal(r.out,'sovereign.alps.x.y\n');
 });
-test('refuses a pane that is not at an idle shell and runs nothing',async()=>{
+
+test('口座（kuno・muu・rbx）× Profile（developer・research・未設定）の組み合わせが仕様どおりに呼ばれる',async()=>{
  const a=await api();
- for(const info of [busyShell,JSON.stringify({result:{process_info:{foreground_processes:[{name:'vim'}]}}}),JSON.stringify({result:{process_info:{foreground_processes:[{name:'zsh'},{name:'node'}]}}}),'not json']){
-  const s=stub({info}),r=await capture(()=>a.runSpawn({pane:'w1:p2',args:[],env:{},home,herdr:s.herdr,...clock()}));
-  assert.equal(r.code,1,info);assert.equal(runs(s.calls).length,0,info);assert.match(r.err,/w1:p2/);
+ const accounts:[string,string|undefined,string][]=[
+  ['kuno',undefined,'kuno'],['kuno',HOME+'/.pi/agent','kuno'],
+  ['muu',HOME+'/.pi/agent-muu','muu'],['rbx',HOME+'/.pi/agent-rbx','rbx'],
+ ];
+ for(const[label,dir,account]of accounts)for(const profile of['developer','research',undefined]){
+  const env:NodeJS.ProcessEnv={};if(dir)env.PI_CODING_AGENT_DIR=dir;if(profile)env.PI_PROFILE_ACTIVE=profile;
+  const s=stub(),r=await capture(()=>a.runSpawn(opts(s.tool,env,{name:'x'})));
+  const where=label+' dir='+String(dir)+' profile='+String(profile);
+  assert.equal(r.code,0,where);
+  assert.equal(s.calls.length,1,where);
+  assert.deepEqual(s.calls[0],expectedArgs(profile??'standard',account,'x'),where);
  }
- const s=stub({codes:{'pane process-info':1}}),r=await capture(()=>a.runSpawn({pane:'w1:p2',args:[],env:{},home,herdr:s.herdr,...clock()}));
- assert.equal(r.code,1);assert.equal(runs(s.calls).length,0);assert.match(r.err,/w1:p2/);
 });
-test('accepts a shell found only by foreground process name when shell_pid is absent',async()=>{
- const a=await api(),s=stub({info:JSON.stringify({result:{process_info:{foreground_processes:[{name:'-fish'}]}}})});
- const r=await capture(()=>a.runSpawn({pane:'w1:p2',args:[],env:{},home,herdr:s.herdr,...clock()}));assert.equal(r.code,0);assert.equal(runs(s.calls).length,1);
+
+test('kec-orb-tool が非0を返したら同じ code を返し、stderr を中継し、標準出力には何も出さない',async()=>{
+ const a=await api(),s=stub({code:71,stdout:'',stderr:'kec-orb-tool: 断られました\n'}),r=await capture(()=>a.runSpawn(opts(s.tool,MUU,{name:'x'})));
+ assert.equal(r.code,71);
+ assert.ok(r.err.includes('kec-orb-tool: 断られました'),r.err);
+ assert.equal(r.out,'');
 });
-test('polls pane get every second until the pane hosts pi in a ready state',async()=>{
- const a=await api(),c=clock(),s=stub({panes:[pane(),pane('pi','working'),pane('pi','unknown'),pane('pi','blocked')]});
- const r=await capture(()=>a.runSpawn({pane:'w1:p2',name:'kem',args:[],env:{},home,herdr:s.herdr,...c}));
- assert.equal(r.code,0);assert.equal(s.calls.filter(x=>x[1]==='get').length,4);assert.deepEqual(c.sleeps,[1000,1000,1000]);
- assert.deepEqual(s.calls.at(-1),['agent','rename','w1:p2','kem']);
+
+test('kec-orb-tool が 0 でも fqn= 行が無ければ 1 を返し、説明を stderr に出す',async()=>{
+ const a=await api(),s=stub({code:0,stdout:'mac=alps\nplace=host\n'}),r=await capture(()=>a.runSpawn(opts(s.tool,MUU,{name:'x'})));
+ assert.equal(r.code,1);
+ assert.equal(s.calls.length,1);
+ assert.notEqual(r.err,'');
+ assert.equal(r.out,'');
 });
-test('times out after 120000 ms, names the pane and does not relaunch or rename',async()=>{
- const a=await api(),c=clock(),s=stub({panes:[pane('claude','idle')]});
- const r=await capture(()=>a.runSpawn({pane:'w1:p2',name:'kem',args:[],env:{},home,herdr:s.herdr,...c}));
- assert.equal(r.code,1);assert.equal(runs(s.calls).length,1);assert.match(r.err,/w1:p2/);assert.ok(c.now()>=120000&&c.now()<=121000,String(c.now()));
- assert.ok(!s.calls.some(x=>x[1]==='rename'));
+
+test('pane が指定されたら（どんな値でも）tool を呼ばず 2 を返し、案内を stderr に出す',async()=>{
+ const a=await api();
+ for(const pane of['w1:p1','','w1 p1']){
+  const s=stub(),r=await capture(()=>a.runSpawn(opts(s.tool,MUU,{pane})));
+  const where='pane='+JSON.stringify(pane);
+  assert.equal(r.code,2,where);
+  assert.equal(s.calls.length,0,where);
+  assert.ok(r.err.includes('--pane は使えません。pi-profile spawn --name <名前>（中で kec-orb-tool spawn）を使ってください'),where+' '+r.err);
+  assert.equal(r.out,'',where);
+ }
 });
-test('renames when name given',async()=>{
- const a=await api(),s=stub();await capture(()=>a.runSpawn({pane:'w1:p2',name:'kem',args:[],env:{},home,herdr:s.herdr,...clock()}));
- assert.deepEqual(s.calls.at(-1),['agent','rename','w1:p2','kem']);
+
+test('Pi の引数が 1 つでもあれば tool を呼ばず 2 を返す',async()=>{
+ const a=await api();
+ for(const args of[['--model','x'],['']]){
+  const s=stub(),r=await capture(()=>a.runSpawn(opts(s.tool,MUU,{args,name:'x'})));
+  assert.equal(r.code,2,JSON.stringify(args));
+  assert.equal(s.calls.length,0,JSON.stringify(args));
+  assert.ok(r.err.includes('Pi の引数は渡せません'),r.err);
+ }
 });
-test('realHerdr reports the spawn error message when stderr is empty',async()=>{
- const a=await api(),{execFileError}=a;
- assert.equal(execFileError(Object.assign(new Error('spawn herdr ENOENT'),{code:'ENOENT'}),''),'spawn herdr ENOENT');
- assert.equal(execFileError(new Error('x'),'boom\n'),'boom\n');
+
+test('PI_CODING_AGENT_DIR が既知のアカウントでなければ tool を呼ばず 1 を返す',async()=>{
+ const a=await api();
+ for(const dir of['/elsewhere/.pi/agent',HOME+'/.pi/agent-other']){
+  const s=stub(),r=await capture(()=>a.runSpawn(opts(s.tool,{PI_PROFILE_ACTIVE:'developer',PI_CODING_AGENT_DIR:dir},{name:'x'})));
+  assert.equal(r.code,1,dir);
+  assert.equal(s.calls.length,0,dir);
+ }
+});
+
+test('PI_PROFILE_ACTIVE が形式に合わなければ tool を呼ばず 1 を返す',async()=>{
+ const a=await api();
+ for(const p of['a b','A','x/y','a_b','a'.repeat(41)]){
+  const s=stub(),r=await capture(()=>a.runSpawn(opts(s.tool,{PI_PROFILE_ACTIVE:p,PI_CODING_AGENT_DIR:HOME+'/.pi/agent-muu'},{name:'x'})));
+  assert.equal(r.code,1,JSON.stringify(p));
+  assert.equal(s.calls.length,0,JSON.stringify(p));
+ }
+});
+
+test('PI_PROFILE_ACTIVE の境界: 40 文字・数字とハイフンだけの名前は通る',async()=>{
+ const a=await api();
+ for(const p of['a'.repeat(40),'p-1']){
+  const s=stub(),r=await capture(()=>a.runSpawn(opts(s.tool,{PI_PROFILE_ACTIVE:p,PI_CODING_AGENT_DIR:HOME+'/.pi/agent-muu'},{name:'x'})));
+  assert.equal(r.code,0,p);
+  assert.deepEqual(s.calls[0],expectedArgs(p,'muu','x'),p);
+ }
+});
+
+test('accountFromAgentDir は kuno・muu・rbx の既知の dir だけを口座に変え、それ以外は undefined',async()=>{
+ const a=await api();
+ assert.equal(a.accountFromAgentDir(undefined,HOME),'kuno');
+ assert.equal(a.accountFromAgentDir(HOME+'/.pi/agent',HOME),'kuno');
+ assert.equal(a.accountFromAgentDir(HOME+'/.pi/agent-muu',HOME),'muu');
+ assert.equal(a.accountFromAgentDir(HOME+'/.pi/agent-rbx/',HOME),'rbx');
+ assert.equal(a.accountFromAgentDir(HOME+'/.pi/agent-other',HOME),undefined);
+});
+
+// ---- 別プロセスの CLI（代表 1 件）----
+const REPO=fileURLToPath(new URL('../../',import.meta.url));
+type Run={code:number;stdout:string;stderr:string};
+function runChild(file:string,args:string[],cwd:string,env:NodeJS.ProcessEnv):Promise<Run>{
+ return new Promise(done=>execFile(file,args,{cwd,env,timeout:30000},(error,stdout,stderr)=>{
+  done({code:error?(typeof error.code==='number'?error.code:1):0,stdout:String(stdout),stderr:String(stderr)});
+ }));
+}
+// 偽の kec-orb-tool と偽の herdr を置く。引数と herdr の呼び出しは印のファイルに残す。
+function fakeBin(dir:string){
+ mkdirSync(dir,{recursive:true});
+ writeFileSync(join(dir,'kec-orb-tool'),'#!/bin/sh\nprintf \'%s\\n\' "$@" > "$KEC_FAKE_ARGS"\nprintf \'fqn=sovereign.alps.x.y\\nmac=alps\\nplace=host\\n\'\nexit "${KEC_FAKE_EXIT:-0}"\n',{mode:0o755});
+ writeFileSync(join(dir,'herdr'),'#!/bin/sh\ntouch "$KEC_FAKE_HERDR_MARK"\nexit 1\n',{mode:0o755});
+}
+
+test('CLI 代表 1 件: spawn --name x は kec-orb-tool spawn を 1 回だけ呼び、FQN を出す（herdr は呼ばない）',async()=>{
+ const d=mkdtempSync(join(tmpdir(),'spawn-cli-')),home=join(d,'home'),argsFile=join(d,'args'),mark=join(d,'herdr-called');
+ try{
+  const dir=join(d,'fake');
+  fakeBin(dir);
+  const env={PATH:dir+delimiter+String(process.env.PATH),HOME:home,PI_PROFILE_ACTIVE:'developer',PI_CODING_AGENT_DIR:join(home,'.pi','agent-muu'),KEC_FAKE_ARGS:argsFile,KEC_FAKE_HERDR_MARK:mark,KEC_FAKE_EXIT:'0'};
+  const r=await runChild(process.execPath,['--experimental-strip-types','src/cli.ts','spawn','--name','x'],REPO,env);
+  assert.equal(r.code,0,r.stderr);
+  assert.equal(r.stdout,'sovereign.alps.x.y\n');
+  const cwd=realpathSync(REPO);
+  assert.deepEqual(readFileSync(argsFile,'utf8').split('\n').slice(0,-1),['spawn','--agent','pi','--in','host','--profile','developer','--account','muu','--cwd',cwd,'--name','x']);
+  assert.equal(existsSync(mark),false,'herdr を呼んでいます');
+ }finally{rmSync(d,{recursive:true,force:true});}
+});
+
+test('CLI 代表 1 件: spawn --pane は終了 2 で案内し、kec-orb-tool も herdr も呼ばない',async()=>{
+ const d=mkdtempSync(join(tmpdir(),'spawn-cli-')),home=join(d,'home'),argsFile=join(d,'args'),mark=join(d,'herdr-called');
+ try{
+  const dir=join(d,'fake');
+  fakeBin(dir);
+  const env={PATH:dir+delimiter+String(process.env.PATH),HOME:home,PI_PROFILE_ACTIVE:'developer',PI_CODING_AGENT_DIR:join(home,'.pi','agent-muu'),KEC_FAKE_ARGS:argsFile,KEC_FAKE_HERDR_MARK:mark,KEC_FAKE_EXIT:'0'};
+  const r=await runChild(process.execPath,['--experimental-strip-types','src/cli.ts','spawn','--pane','w1:p1'],REPO,env);
+  assert.equal(r.code,2,r.stderr);
+  assert.ok(r.stderr.includes('--pane は使えません。pi-profile spawn --name <名前>（中で kec-orb-tool spawn）を使ってください'),r.stderr);
+  assert.equal(r.stdout,'');
+  assert.equal(existsSync(argsFile),false,'kec-orb-tool を呼んでいます');
+  assert.equal(existsSync(mark),false,'herdr を呼んでいます');
+ }finally{rmSync(d,{recursive:true,force:true});}
 });
