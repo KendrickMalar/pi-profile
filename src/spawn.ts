@@ -17,7 +17,7 @@ export async function runSpawn(o:{pane?:string;name?:string;mac?:string;args:str
  const profileId=o.env.PI_PROFILE_ACTIVE||'standard';
  if(!PROFILE.test(profileId)){process.stderr.write('Profile 名は小文字の英数字とハイフンだけの 1〜40 文字にしてください: '+profileId+'\n');return 1;}
  if(!o.env.PI_PROFILE_ACTIVE)process.stderr.write('PI_PROFILE_ACTIVE がないため標準 Profile で起動しました\n');
- const r=await o.tool(['spawn','--agent','pi','--in','host','--profile',profileId,'--account',account,'--cwd',o.cwd,...(o.name?['--name',o.name]:[]),...(o.mac?['--mac',o.mac]:[])]);
+ const r=await o.tool(['spawn','--agent','pi','--in','host','--profile',profileId,'--account',account,'--cwd',o.cwd,'--prompt','none',...(o.name?['--name',o.name]:[]),...(o.mac?['--mac',o.mac]:[])]);
  if(r.code!==0){process.stderr.write(r.stderr);return r.code;}
  const fqn=/^fqn=(.+)$/m.exec(r.stdout);
  if(!fqn){process.stderr.write('kec-orb-tool spawn の結果に fqn= の行がありませんでした\n');return 1;}
