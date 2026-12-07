@@ -23,7 +23,7 @@ function stub(reply:Partial<Res>={}){
 function opts(tool:Tool,env:NodeJS.ProcessEnv,extra:Partial<Opts>={}):Opts{return{args:[],home:HOME,cwd:CWD,tool,env,...extra};}
 // kec-orb-tool spawn に渡る期待の引数列。
 function expectedArgs(profile:string,account:string,name?:string,mac?:string){
- return['spawn','--agent','pi','--in','host','--profile',profile,'--account',account,'--cwd',CWD,...(name?['--name',name]:[]),...(mac?['--mac',mac]:[])];
+ return['spawn','--agent','pi','--in','host','--profile',profile,'--account',account,'--cwd',CWD,'--prompt','none',...(name?['--name',name]:[]),...(mac?['--mac',mac]:[])];
 }
 async function capture(fn:()=>Promise<number>){
  let out='',err='';
@@ -175,7 +175,7 @@ test('CLI 代表 1 件: spawn --name x は kec-orb-tool spawn を 1 回だけ呼
   assert.equal(r.code,0,r.stderr);
   assert.equal(r.stdout,'sovereign.alps.x.y\n');
   const cwd=realpathSync(REPO);
-  assert.deepEqual(readFileSync(argsFile,'utf8').split('\n').slice(0,-1),['spawn','--agent','pi','--in','host','--profile','developer','--account','muu','--cwd',cwd,'--name','x']);
+  assert.deepEqual(readFileSync(argsFile,'utf8').split('\n').slice(0,-1),['spawn','--agent','pi','--in','host','--profile','developer','--account','muu','--cwd',cwd,'--prompt','none','--name','x']);
   assert.equal(existsSync(mark),false,'herdr を呼んでいます');
  }finally{rmSync(d,{recursive:true,force:true});}
 });
@@ -193,4 +193,20 @@ test('CLI 代表 1 件: spawn --pane は終了 2 で案内し、kec-orb-tool も
   assert.equal(existsSync(argsFile),false,'kec-orb-tool を呼んでいます');
   assert.equal(existsSync(mark),false,'herdr を呼んでいます');
  }finally{rmSync(d,{recursive:true,force:true});}
+});
+
+test('本物の spawn の約束: 依頼文を渡さないので --prompt none を付ける（無ければ本物は終了 2 で断る）',async()=>{
+ const a=await api();
+ const calls:string[][]=[];
+ const real:Tool=async args=>{
+  calls.push(args);
+  const i=args.indexOf('--prompt');
+  if(!(i>=0&&args[i+1]==='none'))return{code:2,stdout:'',stderr:'kec-orb-tool spawn: 依頼文を書いてください（--prompt none のときだけ省けます）\n'};
+  return{code:0,stdout:OK,stderr:''};
+ };
+ const r=await capture(()=>a.runSpawn(opts(real,MUU,{name:'x'})));
+ assert.equal(r.code,0,r.err);
+ assert.equal(calls.length,1);
+ assert.equal(calls[0][calls[0].indexOf('--prompt')+1],'none');
+ assert.equal(r.out,'sovereign.alps.x.y\n');
 });
