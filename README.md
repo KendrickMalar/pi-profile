@@ -1,3 +1,6 @@
+> **移転しました（2026-12-10）**: このリポジトリの正本は [KendrickMalar/KunoEnvCore の `packages/pi-profile/`](https://github.com/KendrickMalar/KunoEnvCore/tree/main/packages/pi-profile) に移りました（Epic KendrickMalar/KunoEnvCore#1742。履歴ごと取り込み済み）。
+> ここはアーカイブ予定の古い置き場です。変更・Issue は KunoEnvCore で行ってください。
+
 # pi-profile
 
 Startup instruction profiles for [Pi](https://github.com/earendil-works/pi).
